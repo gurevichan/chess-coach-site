@@ -43,6 +43,8 @@ button,select,input{font:inherit;color:inherit}
 .filters{display:flex;gap:12px;margin-bottom:12px;font-size:14px;color:var(--soft)}
 .filters label{flex:1;min-width:0}
 .filters select{display:block;width:100%;margin-top:4px;padding:7px 6px;border:1px solid var(--rule);border-radius:4px;background:var(--sheet);color:var(--ink)}
+.move-filters{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px 12px}
+.move-filters label:first-child{grid-column:1/-1}
 #queue{list-style:none;max-height:calc(100vh - 190px);overflow:auto;border-top:1px solid var(--rule)}
 #queue button{display:grid;grid-template-columns:1fr auto;gap:0 10px;width:100%;padding:10px;border:0;border-bottom:1px solid var(--rule);background:none;text-align:left;cursor:pointer}
 #queue button:hover{background:var(--pick)}
@@ -126,6 +128,11 @@ table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
 th{font-weight:500;color:var(--soft);font-size:14px;text-align:right;padding:6px 10px;border-bottom:1px solid var(--rule);white-space:nowrap}
 td{padding:9px 10px;border-bottom:1px solid var(--rule);text-align:right}
 th:first-child,td:first-child{text-align:left;padding-left:0}
+.sort-header{border:0;background:none;padding:4px 0;font:inherit;cursor:pointer;white-space:nowrap}
+.sort-header::after{content:"↕";display:inline-block;width:1em;margin-left:3px;text-align:center;font-size:.85em;opacity:.55}
+.sort-header:hover,.sort-header:focus-visible,th[aria-sort] .sort-header{color:var(--ink)}
+th[aria-sort=descending] .sort-header::after{content:"↓";opacity:1}
+th[aria-sort=ascending] .sort-header::after{content:"↑";opacity:1}
 td small{color:var(--soft);display:block}
 td button{border:0;background:none;padding:0;text-decoration:underline;cursor:pointer;color:var(--lost);font-weight:700}
 .timeline-controls{margin-bottom:24px}
@@ -154,6 +161,7 @@ td button{border:0;background:none;padding:0;text-decoration:underline;cursor:po
 .tl .timeline-monthly-summary{font-size:14px;font-weight:700}
 .tl .timeline-monthly-summary th{font-weight:700}
 .timeline-summary-rate{border-radius:5px;white-space:nowrap;background:color-mix(in oklab,var(--heat,var(--rule)) 34%,var(--sheet))}
+.timeline-total{color:var(--ink);padding:3px 6px;text-decoration-color:var(--soft);text-underline-offset:3px}
 .timeline-cell{display:grid;place-items:center;width:100%;height:36px;border-radius:5px;
   background:color-mix(in oklab,var(--heat,var(--sq-dark)) 30%,var(--sheet))}
 .timeline-cell:hover,.timeline-cell:focus-visible{background:color-mix(in oklab,var(--heat,var(--sq-dark)) 50%,var(--sheet));outline-offset:-2px}
@@ -294,8 +302,9 @@ td button.good{color:var(--fix)}
 <main id="mistakes" class="view mistakes">
   <section class="queue" aria-label="Moves worth a look">
     <div id="show" class="seg" role="group" aria-label="Which moves to show"></div>
-    <div class="filters">
+    <div class="filters move-filters">
       <label>Opening <select id="fOpening"></select></label>
+      <label>Color <select id="fColour"><option value="">Both</option><option value="white">White</option><option value="black">Black</option></select></label>
       <label>Worth at least <select id="fDrop"><option value="0">any</option><option>15</option><option>20</option><option>25</option></select></label>
     </div>
     <div id="scale" class="scale"></div>
@@ -419,6 +428,23 @@ const api = window.STANDALONE?.api ?? (async (path, body) => {
 const numbered = (ply, san) => `${Math.floor(ply / 2) + 1}${ply % 2 ? '…' : '.'}${san}`;
 
 const S = {data: null, list: [], at: 0, moves: [], want: [], track: 'game', base: 0, pos: null, sel: null, flipped: false, trial: null, ticket: 0};
+let preferenceKey, preferences = {};
+function loadPreferences() {
+  const user = S.data.username || S.data.analysis?.username || 'local';
+  preferenceKey = `chess-coach:preferences:${user.toLowerCase()}`;
+  try {
+    const saved = JSON.parse(localStorage.getItem(preferenceKey));
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) preferences = saved;
+  } catch {}
+}
+function savePreference(section, value) {
+  preferences[section] = value;
+  if (!preferenceKey) return;
+  try { localStorage.setItem(preferenceKey, JSON.stringify(preferences)); } catch {}
+}
+function selectValue(select, value, fallback = '') {
+  select.value = [...select.options].some(option => option.value === value) ? value : fallback;
+}
 const moment = () => S.list[S.at];
 const game = () => S.data.analysis.stories[moment().games.at(-1).id];
 const starts = (short, long) => short.length <= long.length && short.every((u, i) => u === long[i]);
@@ -671,12 +697,13 @@ async function judge(before, uci) {
   }
   drawTrial();
 }
-async function open(i) {
+async function open(i, flipped) {
   if (!S.list.length) return;
   S.at = Math.max(0, Math.min(S.list.length - 1, i));
   const m = moment();
   S.base = m.path.length;
-  S.flipped = m.colour === 'black';
+  S.flipped = flipped ?? (m.colour === 'black');
+  rememberMoves(m.id);
   S.trial = null;
   S.track = 'game';
   drawQueue();
@@ -720,7 +747,7 @@ function drawQueue() {
     return li;
   }));
   $('#queue').scrollTop = at;
-  if (!S.list.length) $('#queue').append(el('li', {className: 'empty', textContent: 'No moves match. Choose another opening or a lower number.'}));
+  if (!S.list.length) $('#queue').append(el('li', {className: 'empty', textContent: 'No moves match these filters.'}));
 }
 function drawStory() {
   const m = moment(), rating = S.data.analysis.settings.maia, common = m.played.p >= .2;
@@ -818,7 +845,7 @@ function useLevel(level) {
 function setLevel(level) {
   const kind = S.track.moves && S.track.kind, t = S.trial;
   useLevel(level);
-  try { localStorage.setItem(LEVEL, S.level); } catch {}
+  savePreference('maia', S.level);
   if (kind) S.track = moment().lines.find(l => l.kind === kind && onLine(l) > 0) || 'own';
   drawStory();
   drawLines();
@@ -913,20 +940,63 @@ window.setLabels = labels => {              // labels that arrive from storage a
 };
 
 // ---------- openings and timeline ----------
+function sortableTable(key, columns, rows, renderRow, {className = '', summary, limit = rows.length} = {}) {
+  let sort = preferences.sorts?.[key];
+  const body = el('tbody');
+  const headers = columns.map(column => {
+    const button = el('button', {type: 'button', className: 'sort-header', textContent: column.label, onclick: () => {
+      const direction = sort?.id === column.id ? sort.direction : null;
+      sort = direction === 'ascending' ? null : {id: column.id, direction: direction ? 'ascending' : 'descending'};
+      const sorts = {...preferences.sorts};
+      if (sort) sorts[key] = sort;
+      else delete sorts[key];
+      savePreference('sorts', sorts);
+      refresh();
+    }});
+    return el('th', {scope: 'col', className: column.className ?? ''}, button);
+  });
+  function refresh() {
+    const column = columns.find(c => c.id === sort?.id);
+    headers.forEach((header, index) => {
+      const active = columns[index] === column;
+      if (active) header.setAttribute('aria-sort', sort.direction);
+      else header.removeAttribute('aria-sort');
+      const action = active ? {descending: 'Sort ascending', ascending: 'Clear sort'}[sort.direction] : 'Sort descending';
+      header.firstChild.title = `${action} by ${columns[index].sortLabel ?? columns[index].label}`;
+    });
+    const direction = sort?.direction === 'ascending' ? 1 : -1;
+    const ordered = column ? [...rows].sort((left, right) => {
+      const a = column.value(left), b = column.value(right);
+      if (a == null || b == null) return Number(a == null) - Number(b == null);
+      return direction * (typeof a === 'string' ? a.localeCompare(b, undefined, {numeric: true, sensitivity: 'base'}) : a - b);
+    }) : rows;
+    body.replaceChildren(...(summary ? [summary] : []), ...ordered.slice(0, limit).map(renderRow));
+  }
+  refresh();
+  return el('table', {className}, el('thead', {}, el('tr', {}, ...headers)), body);
+}
 function drawOpenings() {
   const box = $('#openingsBody'), a = S.data.analysis;
   if (!a) return box.replaceChildren(el('p', {className: 'empty', textContent: 'Run “python -m coach analyse” to fill this page.'}));
+  const columns = [
+    {id: 'opening', label: 'Opening', value: g => g.family},
+    {id: 'games', label: 'Games', value: g => g.games},
+    {id: 'score', label: 'Score', value: g => g.score},
+    {id: 'after', label: 'After the opening', value: g => g.after_opening},
+    {id: 'mistakes', label: 'Games with a mistake', value: g => g.games_with_mistake},
+    {id: 'great', label: 'Great moves', value: g => g.great.length},
+  ];
   box.replaceChildren(...['white', 'black'].map(c => {
-    const body = el('tbody', {}, ...a.groups.filter(g => g.colour === c).map(g => el('tr', {},
+    const table = sortableTable(`openings-${c}`, columns, a.groups.filter(g => g.colour === c), g => el('tr', {},
       el('td', {}, g.family, el('small', {textContent: g.variations.filter(v => v.name !== 'Main line').slice(0, 3).map(v => v.name).join(', ')})),
       el('td', {textContent: g.games}), el('td', {textContent: g.score == null ? '—' : g.score + '%'}), el('td', {}, chip(g.after_opening, ' after the opening')),
       el('td', {}, g.moments.length ? el('button', {textContent: `${g.games_with_mistake} of ${g.games}`, onclick: () => {
         browse('mistake', c + '|' + g.family);
       }}) : 'none'),
-      el('td', {}, g.great.length ? el('button', {className: 'good', textContent: g.great.length, onclick: () => browse('great', c + '|' + g.family)}) : 'none'))));
+      el('td', {}, g.great.length ? el('button', {className: 'good', textContent: g.great.length, onclick: () => browse('great', c + '|' + g.family)}) : 'none')));
     return el('section', {className: 'sheet'}, el('h2', {textContent: `When you play ${c}`}),
       el('p', {textContent: 'Openings where you go wrong most often come first. Score counts a draw as half.'}),
-      el('div', {className: 'scroll'}, el('table', {}, el('thead', {}, el('tr', {}, ...['Opening', 'Games', 'Score', 'After the opening', 'Games with a mistake', 'Great moves'].map(t => el('th', {textContent: t})))), body)));
+      el('div', {className: 'scroll'}, table));
   }));
 }
 function clockFormat(control) {
@@ -1084,17 +1154,19 @@ function timelineReplay(loadGames) {
     const request = ++pending;
     game = null;
     content.hidden = true;
-    heading.textContent = `${row.family} as ${capital(row.colour)}`;
-    description.textContent = `${timelineMonth(month)} · Loading games…`;
+    heading.textContent = `${row.family ?? 'All openings'} as ${capital(row.colour)}`;
+    const range = month ? timelineMonth(month) : filters.from && filters.through ? `${filters.from} to ${filters.through}`
+      : filters.from ? `From ${filters.from}` : filters.through ? `Through ${filters.through}` : 'All dates';
+    description.textContent = `${range} · Loading games…`;
     dialog.showModal();
     try {
       const all = await loadGames();
       if (request !== pending) return;
-      const available = all.filter(g => g.family === row.family && g.colour === row.colour && g.month === month
+      const available = all.filter(g => (!row.family || g.family === row.family) && g.colour === row.colour && (!month || g.month === month)
         && matchesTimelineFilters(g, filters));
-      description.textContent = `${timelineMonth(month)} · ${available.length} of ${numberOfGames} games available`;
+      description.textContent = `${range} · ${available.length} of ${numberOfGames} games available`;
       if (!available.length) return;
-      if (available.length === numberOfGames) description.textContent = `${timelineMonth(month)} · ${numberOfGames} ${numberOfGames === 1 ? 'game' : 'games'}`;
+      if (available.length === numberOfGames) description.textContent = `${range} · ${numberOfGames} ${numberOfGames === 1 ? 'game' : 'games'}`;
       const buttons = available.map(record => {
         const button = el('button', {type: 'button', onclick: () => choose(record, button)},
           el('strong', {textContent: record.opponent}),
@@ -1117,7 +1189,12 @@ function timelineReplay(loadGames) {
   };
   return {dialog, open};
 }
-function timelineSummaryRow(rows, months) {
+function timelineTotalCell(row, games, openGames) {
+  const label = `Replay ${games} ${games === 1 ? 'game' : 'games'} for ${row.family ?? 'all openings'} as ${capital(row.colour)}`;
+  return el('td', {}, el('button', {type: 'button', className: 'timeline-total', textContent: games, ariaLabel: label,
+    ariaHasPopup: 'dialog', onclick: () => openGames(row, null, games)}));
+}
+function timelineSummaryRow(rows, months, colour, openGames) {
   const total = rows.reduce(addTimelineTotals, timelineTotals());
   function rateCell(totals) {
     const rate = timelineWinRate(totals);
@@ -1130,10 +1207,17 @@ function timelineSummaryRow(rows, months) {
     return cell ? addTimelineTotals(totals, cell) : totals;
   }, timelineTotals()));
   return el('tr', {className: 'timeline-monthly-summary'}, el('th', {scope: 'row', textContent: 'All openings'}),
-    ...monthly.map(rateCell), el('td', {textContent: total.games}), rateCell(total));
+    ...monthly.map(rateCell), timelineTotalCell({colour}, total.games, openGames), rateCell(total));
 }
 function timelineTable(rows, months, colour, most, tooltip, openGames) {
-  const body = el('tbody', {}, timelineSummaryRow(rows, months), ...rows.slice(0, 18).map(row => {
+  const columns = [
+    {id: 'opening', label: 'Opening', value: row => row.family},
+    ...months.map((month, i) => ({id: month, label: timelineMonth(month, true), sortLabel: `${timelineMonth(month)} win rate`,
+      value: row => row.cells[i] ? timelineWinRate(row.cells[i]) : null})),
+    {id: 'total', label: 'Total', value: row => row.games},
+    {id: 'win-rate', label: 'Win rate', className: 'timeline-win-rate', value: timelineWinRate},
+  ];
+  function renderRow(row) {
     const rowRate = timelineWinRate(row);
     return el('tr', {}, el('th', {scope: 'row', textContent: row.family}), ...row.cells.map((cell, i) => {
       if (!cell) return el('td');
@@ -1154,12 +1238,13 @@ function timelineTable(rows, months, colour, most, tooltip, openGames) {
         openGames(row, month, cell.games);
       };
       return el('td', {}, button);
-    }), el('td', {textContent: row.games}), el('td', {className: 'timeline-win-rate', textContent: rowRate == null ? '—' : timelinePercent(rowRate)}));
-  }));
+    }), timelineTotalCell(row, row.games, openGames),
+    el('td', {className: 'timeline-win-rate', textContent: rowRate == null ? '—' : timelinePercent(rowRate)}));
+  }
+  const table = sortableTable(`timeline-${colour}`, columns, rows, renderRow,
+    {className: 'tl', summary: timelineSummaryRow(rows, months, colour, openGames), limit: 18});
   return el('section', {className: 'sheet'}, el('h2', {textContent: `Openings as ${colour}`}),
-    el('div', {className: 'scroll'}, el('table', {className: 'tl'}, el('thead', {}, el('tr', {},
-      el('th', {scope: 'col', textContent: 'Opening'}), ...months.map(m => el('th', {scope: 'col', textContent: timelineMonth(m, true)})),
-      el('th', {scope: 'col', textContent: 'Total'}), el('th', {scope: 'col', className: 'timeline-win-rate', textContent: 'Win rate'}))), body)));
+    el('div', {className: 'scroll'}, table));
 }
 function drawTimeline() {
   const box = $('#timelineBody'), t = S.data.timeline;
@@ -1168,12 +1253,19 @@ function drawTimeline() {
   const controls = t.time_controls;
   const classes = [...new Set(['bullet', 'blitz', 'rapid', 'daily', ...Object.keys(controls ?? {})])]
     .filter(c => controls?.[c]?.length);
-  const selected = controls ? new Set(['blitz', 'rapid']) : null;
+  const saved = preferences.timeline ?? {};
+  const savedClasses = Array.isArray(saved.classes) ? saved.classes : ['blitz', 'rapid'];
+  const selected = controls ? new Set(savedClasses.filter(c => classes.includes(c))) : null;
   const years = [...new Set(t.rows.flatMap(row => Object.keys(row.months).map(m => m.slice(0, 4))))].sort().reverse();
   const year = el('select', {id: 'timelineYear'}, ...years.map(y => el('option', {value: y, textContent: y})),
     el('option', {value: '', textContent: 'All years'}), el('option', {value: 'custom', textContent: 'Custom range', disabled: true}));
-  const from = el('input', {type: 'date', id: 'timelineFrom', value: `${years[0]}-01-01`});
-  const through = el('input', {type: 'date', id: 'timelineThrough', value: `${years[0]}-12-31`});
+  selectValue(year, saved.year, years[0]);
+  const periods = [1, 3, 6, 12];
+  let period = year.value === 'custom' && periods.includes(saved.period) ? saved.period : null;
+  const yearDates = () => year.value ? [`${year.value}-01-01`, `${year.value}-12-31`] : ['', ''];
+  const [startDate, endDate] = period ? recentTimelineDates(period) : year.value === 'custom' ? [saved.from ?? '', saved.through ?? ''] : yearDates();
+  const from = el('input', {type: 'date', id: 'timelineFrom', value: startDate});
+  const through = el('input', {type: 'date', id: 'timelineThrough', value: endDate});
   const format = el('select', {id: 'timelineFormat'}), results = el('div');
   const summary = el('p', {className: 'timeline-summary', role: 'status'});
   let archive, revision = 0;
@@ -1190,6 +1282,8 @@ function drawTimeline() {
       summary.textContent = '';
       return results.replaceChildren(el('p', {className: 'sheet empty', role: 'alert', textContent: 'Choose an end date on or after the start date.'}));
     }
+    savePreference('timeline', {year: year.value, from: filters.from, through: filters.through,
+      format: filters.format, classes: selected ? [...selected] : null, period});
     const months = t.months.filter(m => m >= filters.from.slice(0, 7) && (!filters.through || m <= filters.through.slice(0, 7)));
     let rows;
     if (year.value === 'custom' && months.length) {
@@ -1219,13 +1313,12 @@ function drawTimeline() {
     }).filter(Boolean));
   }
 
-  function updateFormats() {
-    const previous = format.value;
+  function updateFormats(previous = format.value) {
     format.replaceChildren(el('option', {value: '', textContent: 'All selected formats'}),
       ...classes.filter(c => selected.has(c)).map(c => el('optgroup', {label: capital(c)},
         ...[...controls[c]].sort((a, b) => a.localeCompare(b, 'en', {numeric: true}))
           .map(clock => el('option', {value: JSON.stringify([c, clock]), textContent: clockFormat(clock)})))));
-    format.value = Array.from(format.options).some(option => option.value === previous) ? previous : '';
+    selectValue(format, previous);
     format.disabled = format.options.length < 2;
   }
 
@@ -1239,22 +1332,22 @@ function drawTimeline() {
     };
     return button;
   });
-  const shortcuts = [1, 3, 6, 12].map(months => {
-    const button = el('button', {type: 'button', textContent: months === 1 ? 'Last month' : `${months} months`, ariaPressed: 'false'});
+  const shortcuts = periods.map(months => {
+    const button = el('button', {type: 'button', textContent: months === 1 ? 'Last month' : `${months} months`, ariaPressed: String(period === months)});
     button.onclick = () => {
       [from.value, through.value] = recentTimelineDates(months);
       year.value = 'custom';
-      selectShortcut(button);
+      selectShortcut(months);
       render();
     };
     return button;
   });
-  function selectShortcut(picked) {
-    for (const button of shortcuts) button.ariaPressed = String(button === picked);
+  function selectShortcut(months = null) {
+    period = months;
+    shortcuts.forEach((button, i) => { button.ariaPressed = String(periods[i] === months); });
   }
   year.onchange = () => {
-    from.value = year.value ? `${year.value}-01-01` : '';
-    through.value = year.value ? `${year.value}-12-31` : '';
+    [from.value, through.value] = yearDates();
     selectShortcut();
     render();
   };
@@ -1264,7 +1357,7 @@ function drawTimeline() {
     render();
   };
   format.onchange = render;
-  updateFormats();
+  updateFormats(saved.format);
   const legend = el('div', {className: 'timeline-legend'}, el('span', {textContent: 'Dot size shows game count'}),
     controls ? el('div', {className: 'timeline-key'}, 'Win rate', el('div', {className: 'timeline-ramp'},
       el('i', {ariaHidden: 'true'}), el('div', {}, ...[0, 25, 50, 75, 100].map(rate => el('span', {textContent: `${rate}%`}))))) : null, summary);
@@ -1305,7 +1398,9 @@ function drawDesign() {
 // ---------- start ----------
 S.show = 'all';
 function drawShow() {
-  const all = S.data.analysis.moments, count = k => all.filter(m => k === 'all' || m.kind === k).length;
+  const colour = $('#fColour').value;
+  const all = S.data.analysis.moments.filter(m => !colour || m.colour === colour);
+  const count = k => all.filter(m => k === 'all' || m.kind === k).length;
   $('#show').replaceChildren(...[['all', 'All'], ['mistake', 'Mistakes'], ['great', 'Great moves']].map(([k, text]) => {
     const b = el('button', {textContent: `${text} ${count(k)}`, onclick: () => { S.show = k; drawShow(); filter(); }});
     b.setAttribute('aria-pressed', S.show === k);
@@ -1317,24 +1412,49 @@ function drawShow() {
     return s;
   })));
 }
+function fillMoveOpenings(value = $('#fOpening').value) {
+  const select = $('#fOpening'), colour = $('#fColour').value;
+  const openings = S.data.analysis.groups.filter(g => (!colour || g.colour === colour) && (g.moments.length || g.great.length));
+  select.replaceChildren(el('option', {value: '', textContent: 'all'}), ...openings.map(g => el('option', {
+    value: `${g.colour}|${g.family}`, textContent: colour ? g.family : `${g.family} (${g.colour})`,
+  })));
+  selectValue(select, value);
+}
+function rememberMoves(selected) {
+  savePreference('moves', {show: S.show, colour: $('#fColour').value, opening: $('#fOpening').value,
+    drop: $('#fDrop').value, selected, flipped: selected ? S.flipped : undefined});
+}
 function browse(show, opening) {
   S.show = show;
-  $('#fOpening').value = opening;
+  $('#fColour').value = opening.split('|')[0];
+  fillMoveOpenings(opening);
   $('#fDrop').value = '0';
   drawShow();
   location.hash = 'mistakes';
-  filter();
+  filter(null);
 }
-function filter() {
-  const [colour, family] = $('#fOpening').value.split('|'), min = +$('#fDrop').value;
-  S.list = S.data.analysis.moments.filter(m => m.drop >= min && (S.show === 'all' || m.kind === S.show) && (!colour || (m.colour === colour && m.family === family)));
-  S.at = 0;
-  if (S.list.length) open(0); else drawQueue();
+function filter(selected = moment()?.id, flipped = S.flipped) {
+  if (!S.data?.analysis) return;
+  const colour = $('#fColour').value, opening = $('#fOpening').value, min = +$('#fDrop').value;
+  S.list = S.data.analysis.moments.filter(m => m.drop >= min && (S.show === 'all' || m.kind === S.show)
+    && (!colour || colour === m.colour) && (!opening || opening === `${m.colour}|${m.family}`));
+  $('#mistakes .stage').hidden = $('#mistakes .notes').hidden = !S.list.length;
+  if (S.list.length) {
+    const index = S.list.findIndex(m => m.id === selected);
+    open(Math.max(0, index), index < 0 ? undefined : flipped);
+  } else {
+    S.at = 0;
+    ++S.ticket;
+    rememberMoves(null);
+    drawQueue();
+  }
 }
 function route() {
-  const id = ['mistakes', 'openings', 'timeline', 'habits', 'design'].find(v => '#' + v === location.hash) || 'mistakes';
-  document.querySelectorAll('.view').forEach(v => { v.hidden = v.id !== id; });
+  const views = [...document.querySelectorAll('.view')];
+  const id = views.find(v => '#' + v.id === location.hash)?.id ?? 'mistakes';
+  views.forEach(v => { v.hidden = v.id !== id; });
   document.querySelectorAll('nav a').forEach(a => a.hash === '#' + id ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  if (preferenceKey) savePreference('view', id);
   scrollTo(0, 0);
 }
 $('#prev').onclick = () => open(S.at - 1);
@@ -1342,8 +1462,14 @@ $('#next').onclick = () => open(S.at + 1);
 $('#back').onclick = back;
 $('#forward').onclick = forward;
 $('#reset').onclick = () => open(S.at);
-$('#flip').onclick = () => { S.flipped = !S.flipped; drawBoard(); };
-$('#fOpening').onchange = $('#fDrop').onchange = filter;
+$('#flip').onclick = () => { S.flipped = !S.flipped; rememberMoves(moment().id); drawBoard(); };
+$('#fOpening').onchange = $('#fDrop').onchange = () => filter();
+$('#fColour').onchange = () => {
+  if (!S.data?.analysis) return;
+  fillMoveOpenings();
+  drawShow();
+  filter();
+};
 addEventListener('hashchange', route);
 addEventListener('keydown', e => {
   if (e.target.matches('input,select') || e.metaKey || e.ctrlKey || e.altKey || $('#mistakes').hidden || !S.list.length) return;
@@ -1356,6 +1482,11 @@ addEventListener('keydown', e => {
 (async () => {
   route();
   S.data = await api('/api/state');
+  loadPreferences();
+  if (!location.hash && [...document.querySelectorAll('.view')].some(v => v.id === preferences.view)) {
+    history.replaceState(null, '', `#${preferences.view}`);
+  }
+  route();
   const a = S.data.analysis;
   drawOpenings();
   drawTimeline();
@@ -1363,15 +1494,18 @@ addEventListener('keydown', e => {
   window.drawHabits?.(S.data.habits);
   if (a) {
     let saved = null;
-    try { saved = +localStorage.getItem(LEVEL); } catch {}
+    try { saved = preferences.maia ?? +localStorage.getItem(LEVEL); } catch {}
     useLevel(saved);
   }
   if (!a) { $('#queue').append(el('li', {className: 'empty', textContent: 'No analysis yet. Run “python -m coach analyse”, then reload.'})); return; }
   $('#scope').textContent = `${a.username}: ${a.games} games, ${a.from} to ${a.to}. ${a.clean_games} had no opening mistake.` + (a.sample ? ' Made-up games.' : '');
-  $('#fOpening').append(el('option', {value: '', textContent: 'all'}), ...a.groups.filter(g => g.moments.length + g.great.length)
-    .map(g => el('option', {value: g.colour + '|' + g.family, textContent: `${g.family} (${g.colour})`})));
+  const saved = preferences.moves ?? {};
+  if (['all', 'mistake', 'great'].includes(saved.show)) S.show = saved.show;
+  selectValue($('#fColour'), saved.colour);
+  selectValue($('#fDrop'), saved.drop, '0');
+  fillMoveOpenings(saved.opening ?? '');
   drawShow();
-  filter();
+  filter(saved.selected, saved.flipped);
 })();
 </script>
 </body>
